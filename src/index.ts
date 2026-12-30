@@ -138,6 +138,33 @@ export default {
         const body: any = await request.json();
         const { id, method, params } = body;
 
+        // MCP handshake: without these, a client never gets as far as tools/list.
+        if (method === "initialize") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                protocolVersion: params?.protocolVersion || "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "rayyan-habitica", version: "1.0.0" },
+              },
+            }),
+            { headers: { "Content-Type": "application/json" } }
+          );
+        }
+
+        if (typeof method === "string" && method.startsWith("notifications/")) {
+          return new Response(null, { status: 202 });
+        }
+
+        if (method === "ping") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id, result: {} }),
+            { headers: { "Content-Type": "application/json" } }
+          );
+        }
+
         if (method === "tools/list") {
           return new Response(
             JSON.stringify({ jsonrpc: "2.0", id, result: { tools: TOOLS } }),
