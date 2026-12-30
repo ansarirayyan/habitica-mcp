@@ -1,156 +1,81 @@
-# Rayyan Habitica MCP Server
+# Habitica MCP
 
-A remote **Model Context Protocol (MCP)** server hosted on **Cloudflare Workers (Free Tier)** that connects Claude to the **Habitica v3 API**. Once configured, you can ask Claude to manage your dailies, habits, to-dos, check your stats, and purchase rewards directly from chat.
+A small Cloudflare Worker that lets Claude read and update Habitica: tasks, stats and rewards. It speaks MCP over plain HTTP `POST` and calls the Habitica v3 API. One file, no runtime dependencies.
 
----
+- **Endpoint:** `https://rayyan-habitica.rayyanhabitica.workers.dev/mcp`
+- **Worker:** `rayyan-habitica`, in the `cognitivv-consulting` Cloudflare account
+- **Code:** `src/index.ts`
 
-## Live Endpoint
+## Tools
 
-* **MCP URL:** `https://rayyan-habitica.<your-subdomain>.workers.dev/mcp`
-* **Cloudflare Account:** `cognitivv-consulting`
-* **Authentication:** Protected by `AUTH_TOKEN` (accepts either an `Authorization: Bearer <AUTH_TOKEN>` header or `?token=<AUTH_TOKEN>` query parameter). Requests to paths other than `/mcp` return `404 Not Found`.
-
-> **Note:** Never commit API keys, Habitica credentials, or your `AUTH_TOKEN` to Git. All credentials are stored as encrypted Cloudflare Worker secrets.
-
----
-
-## Quick Start for Rayyan
-
-### 1. Get Your Habitica API Credentials
-1. Log in to [Habitica](https://habitica.com/).
-2. Go to **Settings** → **API** (or **User Icon** → **Settings** → **Site Data** depending on your UI).
-3. Copy your:
-   * **User ID** (used for `x-api-user`)
-   * **API Token** (used for `x-api-key`)
-
-### 2. Add Your Credentials in Cloudflare
-The placeholder secrets are already created on the Worker. You only need to replace their values:
-
-1. Log in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) and select the **`cognitivv-consulting`** account.
-2. Navigate to **Workers & Pages** → **`rayyan-habitica`** → **Settings** → **Variables and Secrets**.
-3. Update these secrets with your real values:
-
-| Secret Name | Header Mapped | Value to Enter |
+| Tool | What it does | Parameters |
 | :--- | :--- | :--- |
-| `HABITICA_API_USER` | `x-api-user` | Your Habitica **User ID** |
-| `HABITICA_API_KEY` | `x-api-key` | Your Habitica **API Token** |
-| `HABITICA_CLIENT_ID` | `x-client` | Already set to `cognitivv-claude-mcp` (or `<your-user-id>-ClaudeMCP`) |
-| `AUTH_TOKEN` | `Authorization` | Already set (used to authenticate Claude requests) |
+| `get_user_stats` | Level, XP, health, gold, mana and profile | none |
+| `get_tasks` | Lists tasks, optionally by type | `type`: `habits`, `dailies`, `todos`, `rewards`, `completed` |
+| `create_task` | Adds a habit, daily, to-do or reward | `text` and `type` (required), `notes`, `priority`, `value`, `date` |
+| `update_task` | Edits a task | `taskId` (required), `text`, `notes`, `priority`, `date` |
+| `score_task` | Checks a task off, or scores a habit up or down | `taskId` (required), `direction`: `up` or `down` |
+| `delete_task` | Deletes a task | `taskId` (required) |
+| `buy_reward` | Buys a reward with gold | `key` (required) |
 
-4. Save your changes. Updates take effect immediately on the next request—no redeployment is required.
+`priority` is Habitica's difficulty: `0.1` trivial, `1` easy, `1.5` medium, `2` hard. `value` is the gold cost of a reward.
 
-### 3. Connect to Claude
-Add the remote MCP server URL in Claude using whichever authentication option your client supports:
+### Due dates
 
-* **Using Bearer header (recommended when custom headers are supported):**
-  * **URL:** `https://rayyan-habitica.<your-subdomain>.workers.dev/mcp`
-  * **Header:** `Authorization: Bearer <AUTH_TOKEN>`
-* **Using query parameter (when custom headers are not supported):**
-  ```text
-  https://rayyan-habitica.<your-subdomain>.workers.dev/mcp?token=<AUTH_TOKEN>
-  ```
+`date` sets a to-do's real due date, so the Habitica app shows Today, Tomorrow or overdue. Pass it as `YYYY-MM-DD`. In `update_task`, an empty string clears it.
 
----
+A plain date is sent to Habitica as noon UTC. Habitica would otherwise read it as midnight UTC, which is the previous evening in US time zones.
 
-## Supported MCP Tools (Habitica v3)
+Not supported yet: repeat schedules for dailies, reminders, checklists and tags. Set those in the Habitica app.
 
-| Tool | Description | Key Parameters |
-| :--- | :--- | :--- |
-| `get_user_stats` | Fetch user stats (level, XP, health, gold, mana, streak) and profile info. | *(none)* |
-| `get_tasks` | List user tasks, optionally filtered by type. | `type` (`habits`, `dailies`, `todos`, `rewards`, `completed`) |
-| `create_task` | Create a new habit, daily, to-do, or reward. | `text` *(required)*, `type` *(required: `habit`, `daily`, `todo`, `reward`)*, `notes`, `priority` (`0.1`, `1`, `1.5`, `2`), `value` |
-| `score_task` | Check off or score a task (`up` for positive/complete, `down` for negative habit). | `taskId` *(required)*, `direction` (`up` \| `down`, default `up`) |
-| `update_task` | Edit an existing task's title, notes, or priority. | `taskId` *(required)*, `text`, `notes`, `priority` |
-| `delete_task` | Delete a habit, daily, to-do, or reward by ID. | `taskId` *(required)* |
-| `buy_reward` | Purchase a reward using gold. | `key` *(required)* |
+## Secrets
 
----
+These live on the Worker in Cloudflare, under Settings > Variables and Secrets. Never commit them.
 
-## MCP Lifecycle & HTTP Behavior
+| Name | Value |
+| :--- | :--- |
+| `AUTH_TOKEN` | Password for the `/mcp` endpoint |
+| `HABITICA_API_USER` | Habitica User ID |
+| `HABITICA_API_KEY` | Habitica API Token |
+| `HABITICA_CLIENT_ID` | Your User ID followed by `-RayyanHabitica` |
 
-This Worker implements a stateless HTTP `POST` MCP JSON-RPC 2.0 endpoint on `/mcp`:
+The User ID and API Token are in Habitica under Settings > Site Data. Changing a secret takes effect on the next request.
 
-* **`initialize`:** Echoes the client's requested `params.protocolVersion` (defaulting to `"2025-03-26"`), returns `capabilities: { tools: {} }`, and advertises `serverInfo: { name: "rayyan-habitica", version: "1.0.0" }`.
-* **`notifications/initialized` (and other `notifications/*` messages without an `id`):** Returns `202 Accepted` with an empty body.
-* **`ping`:** Returns `{ "jsonrpc": "2.0", "id": <id>, "result": {} }`.
-* **`OPTIONS /mcp` (CORS Preflight):** Handled before auth checks, returning `204 No Content` with CORS headers allowing `Authorization` and `Content-Type` (along with standard MCP headers).
-* **`GET /mcp` (and other non-`POST` methods):** Returns `405 Method Not Allowed` with `Allow: POST, OPTIONS`, signaling to MCP clients that this endpoint uses stateless HTTP `POST` rather than an SSE stream.
+## Connecting Claude
 
----
+Add the endpoint as a custom connector and send the token as a header:
 
-## Verification (PowerShell)
-
-Run the following commands in PowerShell after deploying (replace `<your-subdomain>` and `<AUTH_TOKEN>` with your real values):
-
-```powershell
-$url = "https://rayyan-habitica.<your-subdomain>.workers.dev/mcp"
-$token = "<AUTH_TOKEN>"
-$authHeaders = @{
-    "Authorization" = "Bearer $token"
-    "Content-Type"  = "application/json"
-}
-
-# 1. Unauthenticated POST /mcp should return 401
-try {
-    Invoke-WebRequest -Uri $url -Method Post `
-        -Headers @{ "Content-Type" = "application/json" } `
-        -Body '{"jsonrpc":"2.0","id":1,"method":"initialize"}'
-    Write-Host "Unexpected success (expected 401)"
-} catch {
-    $statusCode = [int]$_.Exception.Response.StatusCode
-    Write-Host "Unauthenticated POST status: $statusCode"
-}
-
-# 2. Authenticated initialize should return protocolVersion and capabilities.tools
-$initBody = @{
-    jsonrpc = "2.0"
-    id      = 1
-    method  = "initialize"
-    params  = @{
-        protocolVersion = "2025-03-26"
-        capabilities    = @{}
-        clientInfo      = @{ name = "powershell-test"; version = "1.0.0" }
-    }
-} | ConvertTo-Json -Depth 5
-
-$initResp = Invoke-RestMethod -Uri $url -Method Post -Headers $authHeaders -Body $initBody
-$initResp | ConvertTo-Json -Depth 5
-
-# 3. Authenticated tools/list should return all 7 Habitica tools
-$listBody = @{
-    jsonrpc = "2.0"
-    id      = 2
-    method  = "tools/list"
-} | ConvertTo-Json
-
-$listResp = Invoke-RestMethod -Uri $url -Method Post -Headers $authHeaders -Body $listBody
-Write-Host "Tool count: $($listResp.result.tools.Count)"
-$listResp.result.tools | Select-Object name, description | Format-Table -AutoSize
+```text
+Authorization: Bearer <AUTH_TOKEN>
 ```
 
----
+If the client can't send headers, `?token=<AUTH_TOKEN>` on the URL also works. Prefer the header, because URLs end up in logs.
 
-## Local Development & Deployment
+## How requests are handled
 
-```powershell
-# Install dependencies
+- Any path other than `/mcp` returns `404`.
+- A wrong or missing token returns `401`. If `AUTH_TOKEN` is not set on the Worker, the endpoint is open, so keep it set.
+- `POST /mcp` handles `initialize`, `notifications/*` (returns `202`), `ping`, `tools/list` and `tools/call`. Other methods get a JSON-RPC "Method not supported" error.
+- `initialize` echoes the client's `protocolVersion`, or `2025-06-18` if none is sent.
+- A non-`POST` request to `/mcp` with a valid token returns a plain-text "server active" message.
+
+## Develop and deploy
+
+```sh
 npm install
-
-# Run locally with Wrangler
-npx wrangler dev
-
-# Type-check TypeScript
-npx tsc --noEmit
-
-# Deploy to Cloudflare Workers
-npx wrangler deploy
+npx wrangler dev      # run locally
+npx tsc --noEmit      # type-check
+npx wrangler deploy   # deploy by hand
 ```
 
-### Windows Note (`wrangler types` / `spawn UNKNOWN`)
-When changing bindings in `wrangler.jsonc`, you can normally regenerate types with:
+Pushing to `main` deploys automatically once the repo is connected to the Worker under Settings > Builds.
 
-```powershell
-npx wrangler types
+Quick check after a deploy:
+
+```sh
+curl -s https://rayyan-habitica.rayyanhabitica.workers.dev/mcp \
+  -H "Authorization: Bearer $AUTH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-On Windows, `npx wrangler types` may occasionally fail with a `spawn UNKNOWN` error. If that happens, run `npx tsc --noEmit` to verify that TypeScript compiles cleanly and proceed with `npx wrangler deploy`.
+It should list seven tools.
