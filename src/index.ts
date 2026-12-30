@@ -29,6 +29,19 @@ async function habiticaFetch(endpoint: string, env: Env, method = "GET", body?: 
   return data.data;
 }
 
+// Habitica reads a bare YYYY-MM-DD as midnight UTC, which lands on the previous
+// day in US time zones. Noon UTC stays on the intended calendar day almost everywhere.
+function withDueDate(args: any) {
+  const body = { ...args };
+  delete body.taskId;
+  if (body.date === "") {
+    body.date = null;
+  } else if (typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)) {
+    body.date = `${body.date}T12:00:00.000Z`;
+  }
+  return body;
+}
+
 const TOOLS = [
   {
     name: "get_user_stats",
@@ -56,6 +69,10 @@ const TOOLS = [
         notes: { type: "string", description: "Additional notes" },
         priority: { type: "number", description: "0.1 (Trivial), 1 (Easy), 1.5 (Medium), 2 (Hard)" },
         value: { type: "number", description: "Gold cost if creating a reward" },
+        date: {
+          type: "string",
+          description: "Due date for a to-do, as YYYY-MM-DD. Habitica shows it as Today, Tomorrow, etc. To-dos only.",
+        },
       },
       required: ["text", "type"],
     },
@@ -74,7 +91,7 @@ const TOOLS = [
   },
   {
     name: "update_task",
-    description: "Edit an existing task title, notes, or priority.",
+    description: "Edit an existing task title, notes, priority, or due date.",
     inputSchema: {
       type: "object",
       properties: {
@@ -82,6 +99,10 @@ const TOOLS = [
         text: { type: "string" },
         notes: { type: "string" },
         priority: { type: "number" },
+        date: {
+          type: "string",
+          description: "Due date for a to-do, as YYYY-MM-DD. Pass an empty string to clear it.",
+        },
       },
       required: ["taskId"],
     },
@@ -188,7 +209,7 @@ export default {
               break;
             }
             case "create_task": {
-              resultData = await habiticaFetch("/tasks/user", env, "POST", args);
+              resultData = await habiticaFetch("/tasks/user", env, "POST", withDueDate(args));
               break;
             }
             case "score_task": {
@@ -197,7 +218,7 @@ export default {
               break;
             }
             case "update_task": {
-              resultData = await habiticaFetch(`/tasks/${args.taskId}`, env, "PUT", args);
+              resultData = await habiticaFetch(`/tasks/${args.taskId}`, env, "PUT", withDueDate(args));
               break;
             }
             case "delete_task": {
